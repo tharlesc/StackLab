@@ -347,8 +347,13 @@ describe('StackLab RDO Official PDF Report Template', () => {
   });
 
   describe('Adversarial & Edge Cases: Image URI Resolution & PDF Binary Embedding', () => {
-    it('resolvePhotoUri resolves string inputs, database rows with url or storage_path, and returns empty string (never Unsplash) when unresolvable', () => {
-      const { resolvePhotoUri } = require('@/utils/rdoPhotoUtils');
+    it('resolvePhotoUri resolves string inputs, database rows with url or storage_path, and returns empty string (never Unsplash) when unresolvable', async () => {
+      const {
+        resolvePhotoUri,
+        signRdoPhotoPaths,
+        clearSignedPhotoUrlCache,
+      } = require('@/utils/rdoPhotoUtils');
+      clearSignedPhotoUrlCache();
 
       // 1. Direct string input & local filesystem schemes
       expect(resolvePhotoUri('https://cdn.stacklab.com/obr1/foto.jpg')).toBe(
@@ -384,23 +389,34 @@ describe('StackLab RDO Official PDF Report Template', () => {
         } as any),
       ).toBe('https://cdn.stacklab.com/supa-url.jpg');
 
-      // 3. Object with "storage_path" resolves via Supabase Storage when configured, or returns '' when unconfigured
+      // 3. Bucket privado: "storage_path" resolve para a URL ASSINADA previamente gerada em lote
+      //    (signRdoPhotoPaths), ou '' quando ainda não assinada / Supabase não configurado.
+      const signedFor = (path: string) =>
+        `https://mock.supabase.co/storage/v1/object/sign/rdo-fotos/${path}?token=tok`;
       const mockSupabase = {
         storage: {
           from: () => ({
-            getPublicUrl: (path: string) => ({
-              data: { publicUrl: `https://mock.supabase.co/storage/v1/object/public/rdo-fotos/${path}` },
+            createSignedUrls: async (paths: string[]) => ({
+              data: paths.map((path) => ({ path, signedUrl: signedFor(path), error: null })),
+              error: null,
             }),
           }),
         },
       };
+      expect(
+        resolvePhotoUri({ id: 'row-2-unsigned', storage_path: 'obra-alphaville/foto-1.jpg' } as any),
+      ).toBe('');
+      await signRdoPhotoPaths(['obra-alphaville/foto-1.jpg'], {
+        supabaseClient: mockSupabase,
+        isConfigured: true,
+      });
       expect(
         resolvePhotoUri(
           { id: 'row-2', storage_path: 'obra-alphaville/foto-1.jpg' } as any,
           0,
           { supabaseClient: mockSupabase, isConfigured: true },
         ),
-      ).toBe('https://mock.supabase.co/storage/v1/object/public/rdo-fotos/obra-alphaville/foto-1.jpg');
+      ).toBe(signedFor('obra-alphaville/foto-1.jpg'));
 
       // Ephemeral local URL with storage_path MUST resolve to Storage publicUrl (never device-local file://)
       expect(
@@ -413,8 +429,10 @@ describe('StackLab RDO Official PDF Report Template', () => {
           0,
           { supabaseClient: mockSupabase, isConfigured: true },
         ),
-      ).toBe('https://mock.supabase.co/storage/v1/object/public/rdo-fotos/obra-alphaville/foto-1.jpg');
+      ).toBe(signedFor('obra-alphaville/foto-1.jpg'));
 
+      // Logout limpa o cache: nenhuma URL assinada sobrevive à sessão
+      clearSignedPhotoUrlCache();
       expect(
         resolvePhotoUri({
           id: 'row-2-unconfigured',

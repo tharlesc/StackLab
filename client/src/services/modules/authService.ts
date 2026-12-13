@@ -61,7 +61,9 @@ export async function fetchUserProfile(
     console.warn('Aviso: Falha ou timeout na consulta de obra_operadores:', err);
   }
 
-  const roleValue = profile?.role || userMetadata?.role || userMetadata?.profile;
+  // Papel vem SOMENTE de public.profiles (protegido por trigger). user_metadata é editável
+  // pelo próprio usuário via auth.updateUser e não pode conceder privilégios.
+  const roleValue = profile?.role;
   const isMaster = roleValue === 'master';
   const isClient = roleValue === 'client' || (profile?.cargo && profile.cargo.toLowerCase().includes('cliente'));
 
@@ -77,9 +79,7 @@ export async function fetchUserProfile(
     userMetadata?.cargo ||
     (isMaster ? 'Engenheiro Master' : isClient ? 'Cliente / Fiscal' : 'Operador de Campo');
 
-  const isFirstAccess = Boolean(
-    profile?.is_first_access ?? (profile?.temp_password ? true : false),
-  );
+  const isFirstAccess = Boolean(profile?.is_first_access);
 
   return {
     id: userId,
@@ -93,7 +93,6 @@ export async function fetchUserProfile(
     isOnline: true,
     lastSyncAt: new Date().toISOString(),
     isFirstAccess,
-    tempPassword: profile?.temp_password || undefined,
   };
 }
 

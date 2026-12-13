@@ -136,8 +136,9 @@ export const errorHandler: ErrorRequestHandler = (
   }
 
   // 7. Generic / Unexpected Internal Server Error
-  const isDev = process.env.NODE_ENV !== 'production';
-  console.error('[Unhandled Error]:', err);
+  // Stack trace só em desenvolvimento explícito (NODE_ENV ausente não expõe detalhes).
+  const isDev = process.env.NODE_ENV === 'development';
+  console.error('[Unhandled Error]:', err?.name, err?.message);
 
   res.status(500).json({
     status: 'error',

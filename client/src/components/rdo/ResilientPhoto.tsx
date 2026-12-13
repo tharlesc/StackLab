@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Image,
   ImageStyle,
@@ -10,7 +10,15 @@ import {
   ViewStyle,
 } from 'react-native';
 import { ImageOff, RefreshCw } from 'lucide-react-native';
-import { resolvePhotoUri, PhotoInput } from '@/utils/rdoPhotoUtils';
+import {
+  getPhotoStoragePath,
+  resolvePhotoUri,
+  signRdoPhotoPaths,
+  PhotoInput,
+} from '@/utils/rdoPhotoUtils';
+
+// Tentativas automáticas de (re)assinar a URL de uma foto antes de exibir "indisponível".
+const MAX_AUTO_SIGN_ATTEMPTS = 2;
 
 export interface ResilientPhotoProps {
   photo: PhotoInput;
@@ -35,10 +43,33 @@ export const ResilientPhoto: React.FC<ResilientPhotoProps> = ({
   resizeMode = 'cover',
   accessibilityLabel,
 }) => {
-  const resolved = resolvePhotoUri(photo, index);
   const [failedUri, setFailedUri] = useState<string | null>(null);
   const [retryCount, setRetryCount] = useState<number>(0);
+  const [, setSignNonce] = useState<number>(0);
+  const signAttemptsRef = useRef<number>(0);
+  const resolved = resolvePhotoUri(photo, index);
+  const storagePath = getPhotoStoragePath(photo);
   const hasError = !resolved || failedUri === resolved;
+
+  // Bucket privado: sem URL assinada em cache, ou URL assinada vencida (erro ao carregar),
+  // gera uma nova assinatura sob demanda.
+  useEffect(() => {
+    if (!storagePath || !hasError) return;
+    if (signAttemptsRef.current >= MAX_AUTO_SIGN_ATTEMPTS) return;
+    signAttemptsRef.current += 1;
+    let cancelled = false;
+    signRdoPhotoPaths([storagePath], { force: Boolean(resolved) && failedUri === resolved })
+      .then((signed) => {
+        if (!cancelled && signed.get(storagePath)) {
+          setFailedUri(null);
+          setSignNonce((n) => n + 1);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [storagePath, hasError, resolved, failedUri, retryCount]);
 
   if (hasError) {
     return (
@@ -59,10 +90,11 @@ export const ResilientPhoto: React.FC<ResilientPhotoProps> = ({
             ? 'Não foi possível carregar a imagem enviada.'
             : 'Nenhuma imagem válida registrada para esta foto.'}
         </Text>
-        {Boolean(resolved) && (
+        {(Boolean(resolved) || Boolean(storagePath)) && (
           <TouchableOpacity
             style={styles.retryButton}
             onPress={() => {
+              signAttemptsRef.current = 0;
               setFailedUri(null);
               setRetryCount((prev) => prev + 1);
             }}

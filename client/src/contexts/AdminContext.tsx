@@ -150,7 +150,8 @@ export const AdminProvider = ({
 
   const addUser = useCallback(
     async (data: AddUserData): Promise<User> => {
-      // Gera senha fácil aleatória de 6 dígitos numéricos
+      // Modo demonstração (sem Supabase): senha local apenas ilustrativa.
+      // Com Supabase, a senha temporária forte é gerada no banco pela RPC.
       const randomPassword = Math.floor(100000 + Math.random() * 900000).toString();
 
       let createdUser: User = {
@@ -169,7 +170,7 @@ export const AdminProvider = ({
       };
 
       if (isSupabaseConfigured) {
-        const remote = await supabaseDataService.createUserInSupabase(data, randomPassword);
+        const remote = await supabaseDataService.createUserInSupabase(data);
         if (remote) {
           createdUser = remote;
         } else {
@@ -190,10 +191,10 @@ export const AdminProvider = ({
   }, []);
 
   const resetUserPassword = useCallback(async (userId: string): Promise<string> => {
-    const newPassword = Math.floor(100000 + Math.random() * 900000).toString();
-    if (isSupabaseConfigured) {
-      await supabaseDataService.resetUserPasswordInSupabase(userId, newPassword);
-    }
+    // Com Supabase, a senha é gerada no banco; sem Supabase (demonstração), localmente.
+    const newPassword = isSupabaseConfigured
+      ? await supabaseDataService.resetUserPasswordInSupabase(userId)
+      : Math.floor(100000 + Math.random() * 900000).toString();
     setUsers((prev) =>
       prev.map((u) =>
         u.id === userId

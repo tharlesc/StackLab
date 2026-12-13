@@ -855,7 +855,7 @@ export const WorkFeedView = () => {
       <Dialog
         visible={isResetPasswordDialogOpen}
         title="Resetar Senha do Cliente"
-        description={`Deseja gerar uma nova senha aleatória de 6 dígitos para ${existingClientUser?.name || 'o cliente'}? Ao entrar novamente, ele será solicitado a cadastrar uma nova senha definitiva.`}
+        description={`Deseja gerar uma nova senha provisória aleatória para ${existingClientUser?.name || 'o cliente'}? Ao entrar novamente, ele será solicitado a cadastrar uma nova senha definitiva.`}
         primaryAction={{
           label: 'Gerar Nova Senha',
           onPress: handleConfirmResetPassword,

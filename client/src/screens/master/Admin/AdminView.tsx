@@ -479,7 +479,7 @@ export const AdminView = ({ isTab = false }: AdminViewProps) => {
       <Dialog
         visible={!!createdUserSuccess}
         title="Usuário Criado com Sucesso!"
-        description="Uma senha provisória de 6 dígitos foi gerada automaticamente para o primeiro acesso:"
+        description="Uma senha provisória forte foi gerada automaticamente para o primeiro acesso. Ela é exibida apenas agora — anote e entregue ao usuário:"
         primaryAction={{
           label: 'Concluir',
           onPress: () => setCreatedUserSuccess(null),
