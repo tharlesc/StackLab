@@ -1,6 +1,8 @@
 import dotenv from 'dotenv';
 import path from 'path';
 import { app } from './app.js';
+// Valida a configuração na inicialização (falha em produção com segredos padrão / CORS "*").
+import './config/env.js';
 
 dotenv.config();
 

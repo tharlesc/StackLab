@@ -20,5 +20,21 @@ if (!parsed.success) {
   throw new Error('Invalid environment configuration');
 }
 
+const DEV_JWT_SECRET = 'stacklab-dev-jwt-secret-do-not-use-in-production-2026';
+
+// Em produção, recusa subir com segredo padrão/curto ou CORS aberto (Art. 46 LGPD).
+if (parsed.data.NODE_ENV === 'production') {
+  const problems: string[] = [];
+  if (parsed.data.JWT_SECRET === DEV_JWT_SECRET || parsed.data.JWT_SECRET.length < 32) {
+    problems.push('JWT_SECRET deve ser definido com pelo menos 32 caracteres aleatórios');
+  }
+  if (parsed.data.CORS_ORIGIN.trim() === '*') {
+    problems.push('CORS_ORIGIN não pode ser "*" em produção');
+  }
+  if (problems.length > 0) {
+    throw new Error(`Configuração insegura para produção: ${problems.join('; ')}.`);
+  }
+}
+
 export const env = parsed.data;
 export default env;

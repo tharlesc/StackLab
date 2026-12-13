@@ -25,8 +25,8 @@ export const FirstAccessModal = ({ visible, onSuccess }: FirstAccessModalProps) 
       return;
     }
 
-    if (newPassword.trim().length < 6) {
-      Alert.alert('Senha Curta', 'A nova senha deve possuir no mínimo 6 caracteres.');
+    if (newPassword.trim().length < 8) {
+      Alert.alert('Senha Curta', 'A nova senha deve possuir no mínimo 8 caracteres.');
       return;
     }
 
@@ -89,7 +89,7 @@ export const FirstAccessModal = ({ visible, onSuccess }: FirstAccessModalProps) 
         >
           <ShieldCheck size={18} color="#10B981" />
           <Text style={{ fontSize: 11, color: '#047857', flex: 1 }}>
-            Esta senha será de seu uso exclusivo e substituirá o código provisório de 6 dígitos gerado pelo Master.
+            Esta senha será de seu uso exclusivo e substituirá a senha provisória gerada pelo Master.
           </Text>
         </View>
       </View>

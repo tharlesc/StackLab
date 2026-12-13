@@ -70,34 +70,134 @@ export function getStoragePathFromPhoto(photo: PhotoInput): string {
   return '';
 }
 
-function resolveStoragePublicUrl(
-  storagePath: string,
-  options?: { supabaseClient?: any; isConfigured?: boolean },
-): string {
+// -----------------------------------------------------------------------------
+// URLs assinadas (bucket privado — LGPD Art. 46)
+// -----------------------------------------------------------------------------
+// O bucket rdo-fotos é PRIVADO: fotos têm geolocalização e podem mostrar pessoas.
+// Em vez de URLs públicas permanentes, usamos URLs assinadas de curta duração,
+// geradas em lote (uma requisição por carga de RDOs) e mantidas em cache de memória.
+
+export const RDO_PHOTO_BUCKET = 'rdo-fotos';
+export const RDO_PHOTO_SIGNED_URL_TTL_SECONDS = 60 * 60; // 1 hora
+// Renova antes de expirar para não entregar URL prestes a vencer.
+const SIGNED_URL_RENEW_MARGIN_MS = 5 * 60 * 1000;
+const SIGN_BATCH_SIZE = 100;
+
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+/** Limpa o cache de URLs assinadas (ex.: no logout, para não reaproveitar acesso de outra sessão). */
+export function clearSignedPhotoUrlCache(): void {
+  signedUrlCache.clear();
+}
+
+/** URL assinada ainda válida para o caminho, ou '' se ausente/expirando. */
+export function getCachedSignedPhotoUrl(storagePath: string): string {
   if (!storagePath) return '';
-  try {
-    let client = options?.supabaseClient;
-    let configured = options?.isConfigured;
-    if (!client || configured === undefined) {
+  const entry = signedUrlCache.get(storagePath);
+  if (!entry) return '';
+  if (entry.expiresAt - Date.now() <= SIGNED_URL_RENEW_MARGIN_MS) {
+    signedUrlCache.delete(storagePath);
+    return '';
+  }
+  return entry.url;
+}
+
+function resolveSupabaseContext(options?: { supabaseClient?: any; isConfigured?: boolean }): {
+  client: any;
+  configured: boolean;
+} {
+  let client = options?.supabaseClient;
+  let configured = options?.isConfigured;
+  if (!client || configured === undefined) {
+    try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const mod = require('@/services/supabase');
       client = client || mod.supabase;
       configured = configured ?? mod.isSupabaseConfigured;
+    } catch {
+      // Ambiente isolado sem serviço Supabase
     }
-    if (configured && client?.storage) {
-      const publicData = client.storage.from('rdo-fotos').getPublicUrl(storagePath)?.data;
-      if (
-        publicData?.publicUrl &&
-        !publicData.publicUrl.endsWith('/undefined') &&
-        !isMockOrUnsplashUrl(publicData.publicUrl)
-      ) {
-        return publicData.publicUrl;
-      }
-    }
-  } catch {
-    // Ignora erro de importação de serviço em ambientes isolados
   }
-  return '';
+  return { client, configured: Boolean(configured) };
+}
+
+/**
+ * Gera (em lote) URLs assinadas para os caminhos informados que ainda não estão em cache.
+ * Retorna o mapa caminho -> URL assinada de todos os caminhos resolvidos.
+ */
+export async function signRdoPhotoPaths(
+  storagePaths: (string | null | undefined)[],
+  options?: { supabaseClient?: any; isConfigured?: boolean; force?: boolean },
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const unique = Array.from(
+    new Set(storagePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)),
+  );
+
+  const pending: string[] = [];
+  for (const path of unique) {
+    const cached = options?.force ? '' : getCachedSignedPhotoUrl(path);
+    if (cached) result.set(path, cached);
+    else pending.push(path);
+  }
+  if (pending.length === 0) return result;
+
+  const { client, configured } = resolveSupabaseContext(options);
+  const bucket = configured ? client?.storage?.from?.(RDO_PHOTO_BUCKET) : null;
+  if (!bucket) return result;
+
+  for (let i = 0; i < pending.length; i += SIGN_BATCH_SIZE) {
+    const chunk = pending.slice(i, i + SIGN_BATCH_SIZE);
+    const issuedAt = Date.now();
+    try {
+      let entries: { path: string; signedUrl: string }[] = [];
+      if (typeof bucket.createSignedUrls === 'function') {
+        const { data, error } = await bucket.createSignedUrls(chunk, RDO_PHOTO_SIGNED_URL_TTL_SECONDS);
+        if (!error && Array.isArray(data)) {
+          entries = data
+            .filter((d: any) => d && !d.error && typeof d.signedUrl === 'string' && d.signedUrl)
+            .map((d: any) => ({ path: d.path, signedUrl: d.signedUrl }));
+        }
+      } else if (typeof bucket.createSignedUrl === 'function') {
+        for (const path of chunk) {
+          const { data, error } = await bucket.createSignedUrl(path, RDO_PHOTO_SIGNED_URL_TTL_SECONDS);
+          if (!error && data?.signedUrl) entries.push({ path, signedUrl: data.signedUrl });
+        }
+      }
+      for (const { path, signedUrl } of entries) {
+        if (!path || isMockOrUnsplashUrl(signedUrl)) continue;
+        signedUrlCache.set(path, {
+          url: signedUrl,
+          expiresAt: issuedAt + RDO_PHOTO_SIGNED_URL_TTL_SECONDS * 1000,
+        });
+        result.set(path, signedUrl);
+      }
+    } catch {
+      // Falha de rede: as fotos ficam "indisponíveis" e o componente permite nova tentativa.
+    }
+  }
+  return result;
+}
+
+/** Caminho no Storage de uma foto (storage_path explícito ou extraído de URL do bucket). */
+export function getPhotoStoragePath(photo: PhotoInput): string {
+  const explicit = getStoragePathFromPhoto(photo);
+  if (explicit) return explicit;
+  const raw = extractRawPhotoCandidate(photo);
+  return extractSupabaseRdoFotoStoragePath(raw);
+}
+
+/** Garante URLs assinadas válidas no cache para todas as fotos informadas. */
+export async function ensureSignedUrlsForPhotos(
+  photos: PhotoInput[] | undefined | null,
+  options?: { supabaseClient?: any; isConfigured?: boolean; force?: boolean },
+): Promise<void> {
+  if (!photos || photos.length === 0) return;
+  await signRdoPhotoPaths(photos.map((p) => getPhotoStoragePath(p)), options);
+}
+
+function resolveStorageUrl(storagePath: string): string {
+  return getCachedSignedPhotoUrl(storagePath);
 }
 
 /**
@@ -179,7 +279,7 @@ export function extractRawPhotoCandidate(photo: PhotoInput): string {
 export const resolvePhotoUri = (
   photo?: PhotoInput,
   _index = 0,
-  options?: { supabaseClient?: any; isConfigured?: boolean },
+  _options?: { supabaseClient?: any; isConfigured?: boolean },
 ): string => {
   if (!photo) return '';
 
@@ -195,15 +295,19 @@ export const resolvePhotoUri = (
       isEphemeralLocalUri(raw) ||
       isMockOrUnsplashUrl(raw))
   ) {
-    const publicUrl = resolveStoragePublicUrl(storagePath, options);
-    if (publicUrl) {
-      return publicUrl;
-    }
-    return '';
+    return resolveStorageUrl(storagePath);
   }
 
   if (!raw || isMockOrUnsplashUrl(raw)) {
     return '';
+  }
+
+  // URL do bucket rdo-fotos (pública legada ou assinada): prefere a URL assinada vigente do cache.
+  // Sem cache, devolve a URL original (funciona até a migração tornar o bucket privado); se
+  // falhar ao carregar, o ResilientPhoto reassina a partir do caminho extraído da URL.
+  const pathFromUrl = extractSupabaseRdoFotoStoragePath(raw);
+  if (pathFromUrl) {
+    return resolveStorageUrl(storagePath || pathFromUrl) || raw;
   }
 
   // 1. Raw Base64 JPEGs, PNGs, WebP ou GIFs (sem o prefixo data:image)
@@ -228,7 +332,7 @@ export const resolvePhotoUri = (
   }
 
   // 3. Caminho relativo de storage do Supabase (ex: "{rdoId}/foto-1.jpg")
-  const resolvedFromRaw = resolveStoragePublicUrl(raw, options);
+  const resolvedFromRaw = resolveStorageUrl(raw);
   if (resolvedFromRaw) {
     return resolvedFromRaw;
   }
@@ -1354,6 +1458,9 @@ export async function prefetchRdoPhotosForPdf(rdo: RDO): Promise<RDO> {
   if (!rdo?.photos || rdo.photos.length === 0) {
     return rdo;
   }
+
+  // Bucket privado: garante URLs assinadas vigentes antes de baixar/embutir as fotos.
+  await ensureSignedUrlsForPhotos(rdo.photos);
 
   const hydratedPhotos = await Promise.all(
     rdo.photos.map(async (photo, idx) => {

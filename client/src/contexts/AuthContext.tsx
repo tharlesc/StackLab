@@ -15,6 +15,7 @@ import {
   type Permission,
 } from '@/constants/permissions';
 import { authService, supabase, isSupabaseConfigured } from '@/services';
+import { clearSignedPhotoUrlCache } from '@/utils/rdoPhotoUtils';
 
 interface AuthContextData {
   user: User | null;
@@ -64,6 +65,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const signOut = useCallback(async () => {
     setUser(null);
+    // URLs assinadas de fotos não devem sobreviver à sessão que as obteve.
+    clearSignedPhotoUrlCache();
     try {
       await authService.logout();
     } catch (err) {
@@ -73,14 +76,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const completeFirstAccess = useCallback(async (newPassword: string) => {
     if (isSupabaseConfigured && user) {
-      try {
-        await supabase.auth.updateUser({ password: newPassword });
-        await supabase
-          .from('profiles')
-          .update({ is_first_access: false, temp_password: null })
-          .eq('id', user.id);
-      } catch (err) {
-        console.warn('Aviso ao atualizar senha definitiva no Supabase:', err);
+      // Se a troca de senha falhar, NÃO encerra o primeiro acesso: a senha temporária
+      // continuaria válida e o usuário acharia que já tem uma senha pessoal.
+      const { error: pwError } = await supabase.auth.updateUser({ password: newPassword });
+      if (pwError) {
+        throw new Error(pwError.message);
+      }
+      const { error: profileError } = await supabase
+        .from('profiles')
+        .update({ is_first_access: false })
+        .eq('id', user.id);
+      if (profileError) {
+        console.warn('Aviso ao concluir primeiro acesso no Supabase:', profileError.message);
       }
     }
     setUser((prev) => {

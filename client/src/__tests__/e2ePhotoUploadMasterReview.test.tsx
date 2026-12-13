@@ -267,10 +267,20 @@ jest.mock('@/services/supabase', () => {
           });
           return { data: { path: storagePath }, error: null };
         },
-        getPublicUrl: (storagePath: string) => ({
+        // Bucket privado: somente URLs assinadas de curta duração
+        createSignedUrls: async (paths: string[], _expiresIn: number) => ({
+          data: paths.map((path) => ({
+            path,
+            signedUrl: `${mockSupabaseState.baseUrl}/storage/v1/object/sign/${bucketName}/${path}?token=mock-token`,
+            error: null,
+          })),
+          error: null,
+        }),
+        createSignedUrl: async (path: string, _expiresIn: number) => ({
           data: {
-            publicUrl: `${mockSupabaseState.baseUrl}/storage/v1/object/public/${bucketName}/${storagePath}`,
+            signedUrl: `${mockSupabaseState.baseUrl}/storage/v1/object/sign/${bucketName}/${path}?token=mock-token`,
           },
+          error: null,
         }),
       }),
     },
@@ -655,9 +665,9 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
             ),
         } as any;
       }
-      const storagePrefix = `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/`;
+      const storagePrefix = `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/`;
       if (url.startsWith(storagePrefix)) {
-        const storagePath = url.slice(storagePrefix.length);
+        const storagePath = url.slice(storagePrefix.length).split('?')[0];
         const stored = mockSupabaseState.bucket.get(storagePath);
         if (stored) {
           return {
@@ -828,12 +838,9 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
 
     expect(dbPhoto1.storage_path).toMatch(new RegExp(`^${persistedRdoRow.id}/`));
     expect(dbPhoto2.storage_path).toMatch(new RegExp(`^${persistedRdoRow.id}/`));
-    expect(dbPhoto1.url).toBe(
-      `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${dbPhoto1.storage_path}`,
-    );
-    expect(dbPhoto2.url).toBe(
-      `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${dbPhoto2.storage_path}`,
-    );
+    // Bucket privado: nenhuma URL permanente é persistida; acesso só por URL assinada
+    expect(dbPhoto1.url ?? null).toBeNull();
+    expect(dbPhoto2.url ?? null).toBeNull();
 
     // Garante correspondência binária exata entre os bytes enviados e os armazenados no Storage
     const storedObj1 = mockSupabaseState.bucket.get(dbPhoto1.storage_path);
@@ -1107,7 +1114,7 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
     expect(savedDraft).not.toBeNull();
   });
 
-  it('recovers publicUrl from storage_path even when DB lacks url column or has polluted local/Unsplash url', async () => {
+  it('recovers signed URL from storage_path even when DB lacks url column or has polluted local/Unsplash url', async () => {
     mockSupabaseState.simulateMissingUrlColumn = true;
     const rdoId = '44444444-4444-4444-8444-444444444444';
     const workId = '22222222-2222-4222-8222-222222222222';
@@ -1152,13 +1159,13 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
     const photos = rdos[0]!.photos;
     expect(photos).toHaveLength(3);
     expect(photos[0]?.uri).toBe(
-      `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${rdoId}/foto-sem-url.jpg`,
+      `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/${rdoId}/foto-sem-url.jpg?token=mock-token`,
     );
     expect(photos[1]?.uri).toBe(
-      `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${rdoId}/foto-local-poluida.jpg`,
+      `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/${rdoId}/foto-local-poluida.jpg?token=mock-token`,
     );
     expect(photos[2]?.uri).toBe(
-      `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${rdoId}/foto-unsplash-poluida.jpg`,
+      `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/${rdoId}/foto-unsplash-poluida.jpg?token=mock-token`,
     );
   });
 
@@ -1176,9 +1183,9 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
 
     globalThis.fetch = jest.fn(async (input: any) => {
       const url = typeof input === 'string' ? input : input?.url || '';
-      const storagePrefix = `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/`;
+      const storagePrefix = `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/`;
       if (url.startsWith(storagePrefix)) {
-        const storagePath = url.slice(storagePrefix.length);
+        const storagePath = url.slice(storagePrefix.length).split('?')[0];
         const stored = mockSupabaseState.bucket.get(storagePath);
         if (stored) {
           return {
@@ -1319,7 +1326,7 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
       created_at: '2026-11-18T12:00:00.000Z',
     });
     const keptStoragePath = `${rdoId}/kept-0.jpg`;
-    const keptPublicUrl = `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${keptStoragePath}`;
+    const keptPublicUrl = `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/${keptStoragePath}?token=mock-token`;
     mockSupabaseState.bucket.set(keptStoragePath, {
       bytes: keptJpeg,
       contentType: 'image/jpeg',
@@ -1435,8 +1442,13 @@ describe('E2E Photo Persistence & Master Review Flow (R1 & R2)', () => {
           supabaseClient: {
             storage: {
               from: () => ({
-                getPublicUrl: (p: string) => ({
-                  data: { publicUrl: `${mockSupabaseState.baseUrl}/storage/v1/object/public/rdo-fotos/${p}` },
+                createSignedUrls: async (paths: string[]) => ({
+                  data: paths.map((p) => ({
+                    path: p,
+                    signedUrl: `${mockSupabaseState.baseUrl}/storage/v1/object/sign/rdo-fotos/${p}?token=mock-token`,
+                    error: null,
+                  })),
+                  error: null,
                 }),
               }),
             },

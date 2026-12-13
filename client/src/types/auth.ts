@@ -22,7 +22,7 @@ export interface User {
   isOnline?: boolean;
   /** Timestamp ISO da última sincronização */
   lastSyncAt?: string;
-  /** Senha provisória gerada de 6 dígitos no cadastro */
+  /** Senha provisória (exibida uma única vez após cadastro/reset; nunca persistida) */
   tempPassword?: string;
   /** Flag que indica se o usuário ainda não realizou o primeiro acesso */
   isFirstAccess?: boolean;

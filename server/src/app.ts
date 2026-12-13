@@ -36,7 +36,17 @@ export function createApp(): Express {
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
-  app.use('/uploads', express.static(uploadDir));
+  app.use(
+    '/uploads',
+    express.static(uploadDir, {
+      dotfiles: 'deny',
+      index: false,
+      setHeaders: (res) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; sandbox");
+      },
+    }),
+  );
 
   // Healthcheck Endpoint
   app.get('/api/health', (_req: Request, res: Response) => {

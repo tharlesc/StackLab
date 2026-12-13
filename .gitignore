@@ -44,3 +44,10 @@ Thumbs.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Uploads locais do servidor (fotos de obra = dados pessoais: geolocalização, pessoas)
+server/uploads/
+
+# Artefatos de governança LGPD (versionados)
+!.lgpd/
+!.lgpd/**

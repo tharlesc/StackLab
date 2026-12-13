@@ -9,6 +9,7 @@ import {
   detectImageMimeTypeFromUri,
   mimeTypeToExtension,
   readPhotoBinaryForUpload,
+  signRdoPhotoPaths,
 } from '@/utils/rdoPhotoUtils';
 import type {
   ActiveWork,
@@ -136,6 +137,13 @@ export async function fetchRdosFromSupabase(): Promise<RDO[]> {
     console.error('Erro ao buscar RDOs no Supabase:', error);
     return [];
   }
+
+  // Bucket privado: assina todas as fotos da carga em lote (uma requisição a cada 100 fotos,
+  // reaproveitando o cache) antes de mapear — evita N requisições por foto na renderização.
+  await signRdoPhotoPaths(
+    (data || []).flatMap((row: any) => (row.rdo_fotos || []).map((f: any) => f?.storage_path)),
+    { supabaseClient: supabase, isConfigured: isSupabaseConfigured },
+  );
 
   const profileMap = new Map<string, string>();
   (profilesData || []).forEach((p: any) => {
@@ -723,15 +731,15 @@ export async function saveRdoToSupabase(
           const reusedPath = matchingStorageUrl
             ? extractSupabaseRdoFotoStoragePath(matchingStorageUrl)
             : persistedStoragePath;
-          let reusedUrl = matchingStorageUrl;
+          const signedReuse = await signRdoPhotoPaths([reusedPath], {
+            supabaseClient: supabase,
+            isConfigured: isSupabaseConfigured,
+          });
+          const reusedUrl = signedReuse.get(reusedPath) || '';
           if (!reusedUrl) {
-            const { data: pubData } = supabase.storage.from('rdo-fotos').getPublicUrl(reusedPath);
-            reusedUrl = pubData?.publicUrl || '';
-          }
-          if (!reusedUrl || reusedUrl.endsWith('/undefined')) {
             return {
               success: false,
-              error: `Não foi possível obter a URL pública da foto #${idx + 1}.`,
+              error: `Não foi possível obter acesso seguro à foto #${idx + 1}.`,
             };
           }
           preparedPhotos.push({
@@ -804,15 +812,17 @@ export async function saveRdoToSupabase(
           };
         }
 
-        const { data: pubData } = supabase.storage
-          .from('rdo-fotos')
-          .getPublicUrl(storagePath);
-
-        publicUrl = pubData?.publicUrl || '';
-        if (!publicUrl || publicUrl.endsWith('/undefined')) {
+        // Bucket privado: URL assinada de curta duração só para exibição local imediata.
+        const signedUpload = await signRdoPhotoPaths([storagePath], {
+          supabaseClient: supabase,
+          isConfigured: isSupabaseConfigured,
+          force: true,
+        });
+        publicUrl = signedUpload.get(storagePath) || '';
+        if (!publicUrl) {
           return {
             success: false,
-            error: `Não foi possível obter a URL pública da foto #${idx + 1}.`,
+            error: `Não foi possível obter acesso seguro à foto #${idx + 1}.`,
           };
         }
       }
@@ -832,7 +842,8 @@ export async function saveRdoToSupabase(
         row: {
           rdo_id: targetRdoId,
           storage_path: storagePath,
-          url: publicUrl,
+          // Não persiste URL: o acesso é sempre por URL assinada gerada a partir do storage_path.
+          url: null,
           mime_type: mimeType,
           tamanho_bytes: sizeBytes,
           legenda: (p.caption && p.caption.trim()) || null,
@@ -1057,176 +1068,72 @@ export async function saveRdoToSupabase(
 }
 
 /**
- * Registra um novo usuário no Supabase Auth e tabela profiles
+ * Registra um novo usuário via RPC `create_client_user` (somente master ativo).
+ * A senha temporária é gerada no banco e devolvida uma única vez; nunca é gravada em texto puro.
  */
-export async function createUserInSupabase(
-  data: {
-    name: string;
-    email: string;
-    role: string;
-    profile: string;
-    crea?: string;
-    assignedWorkIds?: string[];
-  },
-  tempPassword?: string,
-): Promise<User | null> {
+export async function createUserInSupabase(data: {
+  name: string;
+  email: string;
+  role: string;
+  profile: string;
+  crea?: string;
+  assignedWorkIds?: string[];
+}): Promise<User | null> {
   if (!isSupabaseConfigured) return null;
 
-  const password = tempPassword || Math.floor(100000 + Math.random() * 900000).toString();
   const cleanEmail = data.email.trim().toLowerCase();
+  const { data: rpcData, error: rpcError } = await supabase.rpc('create_client_user', {
+    p_email: cleanEmail,
+    p_name: data.name,
+    p_role: data.profile || 'client',
+    p_cargo: data.role || 'Cliente / Fiscal',
+    p_obra_id: data.assignedWorkIds?.[0] || null,
+  });
 
-  // 1. Tenta criar via RPC seguro no Postgres (bypassa limites de SMTP/e-mail e confirma na hora)
-  try {
-    const { data: rpcData, error: rpcError } = await supabase.rpc('create_client_user', {
-      p_email: cleanEmail,
-      p_password: password,
-      p_name: data.name,
-      p_role: data.profile || 'client',
-      p_cargo: data.role || 'Cliente / Fiscal',
-      p_obra_id: data.assignedWorkIds?.[0] || null,
-    });
-
-    if (!rpcError && rpcData) {
-      return {
-        id: rpcData.id,
-        name: rpcData.name || data.name,
-        email: rpcData.email || cleanEmail,
-        role: rpcData.role || data.role,
-        crea: data.crea,
-        profile: (rpcData.profile as any) || (data.profile as any) || 'client',
-        assignedWorkIds: data.assignedWorkIds || [],
-        active: true,
-        isOnline: false,
-        lastSyncAt: new Date().toISOString(),
-        tempPassword: password,
-        isFirstAccess: true,
-      };
-    }
-
-    if (rpcError && rpcError.code !== 'PGRST202') {
-      console.warn('Aviso ao executar RPC create_client_user:', rpcError.message);
-    }
-  } catch (rpcErr) {
-    console.warn('RPC create_client_user não disponível, tentando fallback padrão:', rpcErr);
+  if (rpcError || !rpcData?.id || !rpcData?.tempPassword) {
+    const msg =
+      rpcError?.code === 'PGRST202'
+        ? 'RPC create_client_user desatualizada. Execute a migration 20261213000000_security_lgpd_hardening.sql no Supabase.'
+        : rpcError?.message || 'Falha ao registrar usuário no Supabase.';
+    throw new Error(msg);
   }
 
-  // 2. Fallback via supabase.auth.signUp tradicional
-  try {
-    const { data: authData, error: authError } = await supabase.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: {
-        data: {
-          name: data.name,
-          nome: data.name,
-          cargo: data.role,
-          role: data.profile,
-          crea: data.crea || null,
-        },
-      },
-    });
-
-    if (authError) {
-      let errorMsg = authError.message;
-      if (errorMsg.toLowerCase().includes('rate limit')) {
-        errorMsg =
-          'Limite de envio de e-mails do Supabase atingido. Execute o script da migration "20261108000002_create_client_user_rpc.sql" no SQL Editor do Supabase para criar usuários sem restrição de e-mail.';
-      }
-      throw new Error(errorMsg);
+  const extraWorkIds = (data.assignedWorkIds || []).slice(1);
+  if (extraWorkIds.length > 0) {
+    const { error: assignErr } = await supabase
+      .from('obra_operadores')
+      .insert(extraWorkIds.map((obraId) => ({ operador_id: rpcData.id, obra_id: obraId })));
+    if (assignErr) {
+      console.warn('Aviso ao atribuir obras adicionais:', assignErr.message);
     }
-
-    if (!authData?.user?.id) {
-      throw new Error('Falha ao registrar usuário no Supabase Auth: ID não retornado.');
-    }
-
-    const userId = authData.user.id;
-
-    // Atualiza/Insere perfil na tabela profiles
-    const { error: profileErr } = await supabase.from('profiles').upsert(
-      {
-        id: userId,
-        nome: data.name,
-        email: cleanEmail,
-        cargo: data.role,
-        role: data.profile === 'master' ? 'master' : 'operador',
-        crea: data.crea || null,
-        ativo: true,
-        is_first_access: true,
-        temp_password: password,
-      },
-      { onConflict: 'id' },
-    );
-
-    if (profileErr) {
-      console.warn('Aviso ao atualizar profiles no Supabase:', profileErr.message);
-    }
-
-    // Atribui obras se houver
-    if (data.assignedWorkIds && data.assignedWorkIds.length > 0) {
-      const inserts = data.assignedWorkIds.map((obraId) => ({
-        operador_id: userId,
-        obra_id: obraId,
-      }));
-      await supabase.from('obra_operadores').insert(inserts);
-    }
-
-    return {
-      id: userId,
-      name: data.name,
-      email: cleanEmail,
-      role: data.role,
-      crea: data.crea,
-      profile: (data.profile as any) || 'common',
-      assignedWorkIds: data.assignedWorkIds || [],
-      active: true,
-      isOnline: false,
-      lastSyncAt: new Date().toISOString(),
-      tempPassword: password,
-      isFirstAccess: true,
-    };
-  } catch (err: any) {
-    console.error('Erro ao cadastrar usuário no Supabase:', err);
-    throw err;
   }
+
+  return {
+    id: rpcData.id,
+    name: rpcData.name || data.name,
+    email: rpcData.email || cleanEmail,
+    role: rpcData.role || data.role,
+    crea: data.crea,
+    profile: (rpcData.profile as any) || (data.profile as any) || 'client',
+    assignedWorkIds: data.assignedWorkIds || [],
+    active: true,
+    isOnline: false,
+    lastSyncAt: new Date().toISOString(),
+    tempPassword: rpcData.tempPassword,
+    isFirstAccess: true,
+  };
 }
 
 /**
- * Reseta a senha de um usuário no Supabase para uma nova senha temporária de 6 dígitos.
+ * Redefine a senha de um usuário não-master via RPC `reset_client_password` (somente master).
+ * Retorna a nova senha temporária gerada no banco.
  */
-export async function resetUserPasswordInSupabase(
-  userId: string,
-  newPassword: string,
-): Promise<boolean> {
-  if (!isSupabaseConfigured) return true;
-
-  // 1. Tenta atualizar senha diretamente via RPC no Supabase Auth
-  try {
-    const { data, error } = await supabase.rpc('reset_client_password', {
-      p_user_id: userId,
-      p_new_password: newPassword,
-    });
-    if (!error && data) {
-      return true;
-    }
-  } catch (rpcErr) {
-    console.warn('RPC reset_client_password não disponível:', rpcErr);
+export async function resetUserPasswordInSupabase(userId: string): Promise<string> {
+  const { data, error } = await supabase.rpc('reset_client_password', { p_user_id: userId });
+  if (error || typeof data !== 'string' || !data) {
+    throw new Error(error?.message || 'Falha ao redefinir a senha no Supabase.');
   }
-
-  // 2. Fallback: atualiza dados do perfil
-  try {
-    await supabase
-      .from('profiles')
-      .update({
-        temp_password: newPassword,
-        is_first_access: true,
-      })
-      .eq('id', userId);
-
-    return true;
-  } catch (err) {
-    console.warn('Aviso ao resetar senha no Supabase:', err);
-    return false;
-  }
+  return data;
 }
 
 

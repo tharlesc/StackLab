@@ -1873,7 +1873,7 @@ describe('R1 & R2: Operator-submitted RDO Data Persistence & Master Approval Vie
     expect(imgWebp?.src).toBe(`data:image/webp;base64,${rawWebP}`);
   });
 
-  it('R1 & R2 (Adversarial): fetchRdosFromSupabase resolves storage_path public URLs whenever url is ephemeral/local, Unsplash, or null, and preserves valid remote/data URIs', async () => {
+  it('R1 & R2 (Adversarial): fetchRdosFromSupabase resolves storage_path signed URLs whenever url is ephemeral/local, Unsplash, or null, and preserves valid remote/data URIs', async () => {
     let isolatedFetchRdos: () => Promise<RDO[]>;
     const prevUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
     const prevKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
@@ -1884,6 +1884,20 @@ describe('R1 & R2: Operator-submitted RDO Data Persistence & Master Approval Vie
 
       jest.isolateModules(() => {
         const { supabase } = require('@/services/supabase');
+        // Bucket privado: assinatura em lote via createSignedUrls
+        jest.spyOn(supabase.storage, 'from').mockImplementation(
+          () =>
+            ({
+              createSignedUrls: async (paths: string[]) => ({
+                data: paths.map((path) => ({
+                  path,
+                  signedUrl: `https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/${path}?token=tok`,
+                  error: null,
+                })),
+                error: null,
+              }),
+            }) as any,
+        );
         const mockRows = [
           {
             id: 'rdo-remote-test',
@@ -1985,31 +1999,31 @@ describe('R1 & R2: Operator-submitted RDO Data Persistence & Master Approval Vie
 
       // Ephemeral/local URIs (file://, content://, blob:) & Unsplash NEVER shadow storage_path across devices
       expect(testPhotos[0].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/foto-file-0.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/foto-file-0.jpg?token=tok',
       );
       expect(testPhotos[0].storage_path).toBe('rdo-remote-test/foto-file-0.jpg');
 
       expect(testPhotos[1].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/foto-content-1.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/foto-content-1.jpg?token=tok',
       );
       expect(testPhotos[2].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/foto-blob-2.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/foto-blob-2.jpg?token=tok',
       );
       expect(testPhotos[3].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/foto-real-3.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/foto-real-3.jpg?token=tok',
       );
 
       // Raw Base64 is normalized to data:image/jpeg;base64,...
       expect(testPhotos[4].uri).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP///test');
 
-      // storage_path without url resolves via Supabase storage publicUrl
+      // storage_path without url resolves via signed URL
       expect(testPhotos[5].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/storage-only.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/storage-only.jpg?token=tok',
       );
 
-      // Persisted HTTPS URL is preserved
+      // URL pública legada persistida é substituída pela URL assinada (bucket privado)
       expect(testPhotos[6].uri).toBe(
-        'https://mock-adversarial.supabase.co/storage/v1/object/public/rdo-fotos/rdo-remote-test/persisted-6.jpg',
+        'https://mock-adversarial.supabase.co/storage/v1/object/sign/rdo-fotos/rdo-remote-test/persisted-6.jpg?token=tok',
       );
     } finally {
       process.env.EXPO_PUBLIC_SUPABASE_URL = prevUrl;
